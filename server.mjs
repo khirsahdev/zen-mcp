@@ -3,8 +3,7 @@
  * zen-mcp: MCP server for Zen Browser automation
  * Uses WebDriver BiDi protocol directly via WebSocket.
  *
- * Launch Zen first:
- *   /Applications/Zen.app/Contents/MacOS/zen --remote-debugging-port 9222
+ * zen_launch starts Zen on its own profile and port; it never attaches to the user's own Zen.
  */
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -14,11 +13,16 @@ import {
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import WebSocket from 'ws';
+import { launchZen, zenPort } from './launch.mjs';
 
-const PORT = parseInt(process.env.ZEN_DEBUG_PORT || '9222');
-const WS_URL = `ws://127.0.0.1:${PORT}/session`;
 const MAX_RECONNECT_ATTEMPTS = 3;
 const RECONNECT_BASE_DELAY = 1000; // ms
+
+async function wsUrl() {
+  const port = await zenPort();
+  if (!port) throw new Error("The agent's Zen is not running. Start it with zen_launch.");
+  return `ws://127.0.0.1:${port}/session`;
+}
 
 function log(...args) { console.error('[zen-mcp]', ...args); }
 
@@ -60,10 +64,12 @@ class BiDiClient {
       this.ws = null;
     }
 
+    const url = await wsUrl();
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(WS_URL);
+      const ws = new WebSocket(url);
 
       ws.on('open', async () => {
+        this._intentionalDisconnect = false;
         log('WebSocket connected');
         this.ws = ws;
         this._setupListeners(ws);
@@ -83,8 +89,7 @@ class BiDiClient {
               reject(new Error(
                 `Zen Browser has a zombie session that cannot be cleared remotely.\n` +
                 `This happens when a previous client disconnected without ending its session.\n\n` +
-                `Fix: Restart Zen Browser:\n` +
-                `  killall zen && /Applications/Zen.app/Contents/MacOS/zen --remote-debugging-port ${PORT}\n\n` +
+                `Another Claude session may be using it. If not: close the agent Zen window and run zen_launch.\n\n` +
                 `Technical detail: ${retryErr.message}`
               ));
             }
@@ -97,8 +102,8 @@ class BiDiClient {
       ws.on('error', (e) => {
         log('WebSocket connection error:', e.message);
         reject(new Error(
-          `Cannot connect to Zen Browser at ws://127.0.0.1:${PORT}/session\n` +
-          `Make sure Zen is running with: /Applications/Zen.app/Contents/MacOS/zen --remote-debugging-port ${PORT}`
+          `Cannot connect to Zen Browser at ${url}\n` +
+          `Start it with the zen_launch tool.`
         ));
       });
     });
@@ -142,8 +147,9 @@ class BiDiClient {
     await new Promise(r => setTimeout(r, 500));
 
     // Open a fresh WebSocket and try session.new again
+    const url = await wsUrl();
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(WS_URL);
+      const ws = new WebSocket(url);
       ws.on('open', () => {
         this.ws = ws;
         this._setupListeners(ws);
@@ -153,8 +159,7 @@ class BiDiClient {
       ws.on('error', (e) => {
         reject(new Error(
           `Zombie session recovery failed: cannot reconnect to Zen.\n` +
-          `Restart Zen Browser to clear stale sessions:\n` +
-          `  killall zen && /Applications/Zen.app/Contents/MacOS/zen --remote-debugging-port ${PORT}`
+          `Close the agent Zen window and run zen_launch.`
         ));
       });
     });
@@ -380,6 +385,16 @@ function extractValue(result) {
 
 const TOOLS = [
   {
+    name: 'zen_launch',
+    description: "Open the agent's own Zen window on the user's screen (a real window, never headless; separate profile, kept between runs; never the user's own Zen). Tell the user before opening it. Logins and human checks in it are done by the user.",
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'zen_quit',
+    description: "Close the agent's Zen.",
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
     name: 'zen_list_pages',
     description: 'List all open pages/tabs in Zen browser with URLs and titles',
     inputSchema: { type: 'object', properties: {} },
@@ -585,11 +600,25 @@ const TOOLS = [
 
 async function handleTool(name, args) {
   // zen_reconnect handles its own connection lifecycle
-  if (name !== 'zen_reconnect') {
+  if (name !== 'zen_reconnect' && name !== 'zen_launch') {
     await bidi.ensureConnected();
   }
 
   switch (name) {
+
+    case 'zen_launch': {
+      const started = await launchZen();
+      bidi._intentionalDisconnect = false;
+      await bidi.ensureConnected();
+      return text(started ? 'Zen opened' : 'Zen already running');
+    }
+
+    case 'zen_quit': {
+      bidi._intentionalDisconnect = true; // the browser drops the socket
+      await bidi.send('browser.close', {});
+      bidi.currentContext = null;
+      return text('Zen closed');
+    }
 
     case 'zen_list_pages': {
       const contexts = await bidi.getContexts();
@@ -1044,7 +1073,7 @@ function text(str) {
 // ─── MCP Server Setup ───────────────────────────────────────────────
 
 const server = new Server(
-  { name: 'zen-browser', version: '1.2.3' },
+  { name: 'zen-browser', version: '1.3.0' },
   { capabilities: { tools: {} } }
 );
 
@@ -1059,7 +1088,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     return {
       content: [{
         type: 'text',
-        text: `Error: ${error.message}\n\nMake sure Zen is running with:\n  /Applications/Zen.app/Contents/MacOS/zen --remote-debugging-port ${PORT}`,
+        text: `Error: ${error.message}`,
       }],
       isError: true,
     };
@@ -1080,6 +1109,7 @@ async function gracefulShutdown(signal) {
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGHUP', () => gracefulShutdown('SIGHUP'));
+process.stdin.on('end', () => gracefulShutdown('stdin end')); // client gone: free the BiDi session
 
 // Last-resort cleanup for unexpected exits
 process.on('beforeExit', async () => {
@@ -1091,4 +1121,4 @@ process.on('beforeExit', async () => {
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
-log(`Server started, connecting to Zen on ws://127.0.0.1:${PORT}/session`);
+log(`Server started, call zen_launch to open Zen`);

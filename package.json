@@ -1,7 +1,6 @@
 {
   "name": "zen-mcp",
-  "version": "1.2.3",
-  "mcpName": "io.github.sh6drack/zen-mcp",
+  "version": "1.3.0",
   "description": "MCP server for Zen Browser automation via WebDriver BiDi",
   "type": "module",
   "license": "MIT",
@@ -9,9 +8,7 @@
     "zen-mcp": "server.mjs"
   },
   "scripts": {
-    "start": "node server.mjs",
-    "test": "node test-e2e.mjs",
-    "launch-zen": "open /Applications/Zen.app --args --remote-debugging-port 9222"
+    "start": "node server.mjs"
   },
   "keywords": [
     "mcp",
@@ -24,16 +21,17 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sh6drack/zen-mcp.git"
+    "url": "git+https://github.com/khirsahdev/zen-mcp.git"
   },
-  "homepage": "https://github.com/sh6drack/zen-mcp",
+  "homepage": "https://github.com/khirsahdev/zen-mcp",
   "files": [
     "server.mjs",
-    "launch-zen.sh",
+    "launch.mjs",
     "README.md"
   ],
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
-    "ws": "^8.20.0"
-  }
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.0"
+  },
+  "private": true
 }
